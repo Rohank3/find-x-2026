@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
+import { authOptions, getAuthoritativeOrganizer } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getActiveLockouts } from "@/lib/lockout";
 import { getActiveAnnouncements } from "@/lib/announcements";
@@ -10,7 +10,8 @@ import AdminClient from "./AdminClient";
 
 export default async function AdminDashboardPage() {
   const session = await getServerSession(authOptions);
-  if (!session?.user || session.user.role !== "ORGANIZER") {
+  const organizer = await getAuthoritativeOrganizer(session);
+  if (!organizer) {
     redirect("/dashboard");
   }
 

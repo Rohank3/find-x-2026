@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from 'next-auth';
-import { authOptions, getAuthoritativeUser } from '@/lib/auth';
+import { authOptions, getAuthoritativeUser, isOrganizerEmail } from '@/lib/auth';
 import { isValidEntityId } from '@/lib/utils';
 import { getEffectiveSystemConfig } from '@/lib/competition';
 import { formatStudentBranch } from '@/lib/email';
@@ -27,7 +27,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ team
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const isOrganizer = dbUser.role === 'ORGANIZER';
+    const isOrganizer = dbUser.role === 'ORGANIZER' && isOrganizerEmail(dbUser.email);
     const isTeammate = Boolean(dbUser.teamId && dbUser.teamId === teamId);
 
     const config = await getEffectiveSystemConfig().catch(() => null);

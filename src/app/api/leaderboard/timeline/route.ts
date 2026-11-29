@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/auth';
+import { authOptions, getAuthoritativeOrganizer } from '@/lib/auth';
 import { getEffectiveSystemConfig } from '@/lib/competition';
 import { BatchTier } from '@prisma/client';
 
@@ -30,7 +30,10 @@ export async function GET(request: NextRequest) {
     }
 
     const session = await getServerSession(authOptions);
-    const isOrganizer = session?.user?.role === 'ORGANIZER';
+    const isOrganizer =
+      session?.user?.role === 'ORGANIZER'
+        ? Boolean(await getAuthoritativeOrganizer(session))
+        : false;
 
     const config = await getEffectiveSystemConfig().catch(() => null);
     const isFrozen = config?.competitionState === 'FROZEN';

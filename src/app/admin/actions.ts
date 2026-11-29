@@ -7,7 +7,6 @@ import type { Prisma } from "@prisma/client";
 import { manualAdminUnlock } from "@/lib/lockout";
 import { revalidatePath } from "next/cache";
 import { notifyAnnouncementUpdate, purgeExpiredAnnouncements } from "@/lib/announcements";
-import { isOrganizerEmail } from "@/lib/email";
 import {
   stripDangerousChars,
   validateAssetUrl,
@@ -27,19 +26,15 @@ import {
 import { buildExpeditionLadder } from "@/lib/hunt/realmsRegistry";
 import { migrateDbMediaToS3, migrateAvatarsToS3, getS3Config } from "@/lib/storage";
 import { redis } from "@/lib/redis";
-import { invalidateUserAuthCache, getAuthoritativeUser } from "@/lib/auth";
+import { invalidateUserAuthCache, getAuthoritativeOrganizer } from "@/lib/auth";
 
 import { purgePuzzleCatalogCache } from "@/lib/hunt/catalog";
 
 async function requireOrganizer() {
   const session = await getServerSession(authOptions);
-  if (!session?.user?.id && !session?.user?.email) {
-    throw new Error("Access Denied: Organizer privileges required.");
-  }
+  const dbUser = await getAuthoritativeOrganizer(session);
 
-  const dbUser = await getAuthoritativeUser(session);
-
-  if (!dbUser || dbUser.role !== "ORGANIZER" || !isOrganizerEmail(dbUser.email)) {
+  if (!dbUser || !session?.user) {
     throw new Error("Access Denied: Organizer privileges required.");
   }
 

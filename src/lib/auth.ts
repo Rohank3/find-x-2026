@@ -513,3 +513,17 @@ export async function getAuthoritativeUser(
   return user;
 }
 
+/**
+ * Authoritatively resolves the authenticated user from PostgreSQL and verifies
+ * both database role === "ORGANIZER" and live ADMIN_EMAILS whitelist membership.
+ */
+export async function getAuthoritativeOrganizer(
+  session: { user?: { id?: string; email?: string | null; name?: string | null; image?: string | null } } | null
+) {
+  const dbUser = await getAuthoritativeUser(session);
+  if (!dbUser || dbUser.role !== "ORGANIZER" || !isOrganizerEmail(dbUser.email)) {
+    return null;
+  }
+  return dbUser;
+}
+

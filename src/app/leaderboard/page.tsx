@@ -1,5 +1,5 @@
 import React from 'react';
-import { getCachedSession } from '@/lib/auth';
+import { getCachedSession, getAuthoritativeOrganizer } from '@/lib/auth';
 import { getLeaderboardData, type LeaderboardResult } from '@/lib/scoring';
 import { prisma } from '@/lib/prisma';
 import { redis } from '@/lib/redis';
@@ -13,7 +13,10 @@ const teamNameCache = new Map<string, string>();
 
 export default async function LeaderboardPage() {
   const session = await getCachedSession();
-  const isAdmin = session?.user?.role === 'ORGANIZER';
+  const isAdmin =
+    session?.user?.role === 'ORGANIZER'
+      ? Boolean(await getAuthoritativeOrganizer(session))
+      : false;
   const userTeamId = session?.user?.teamId ?? null;
 
   let userTeamName: string | null = null;

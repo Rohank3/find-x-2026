@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
+import { authOptions, getAuthoritativeOrganizer } from "@/lib/auth";
 import { updateCompetitionScheduleAction } from "@/app/admin/actions";
 import { getEffectiveSystemConfig } from "@/lib/competition";
 
@@ -62,7 +62,8 @@ export async function GET() {
 export async function POST(req: Request) {
   try {
     const session = await getServerSession(authOptions);
-    if (!session?.user || session.user.role !== "ORGANIZER") {
+    const organizer = await getAuthoritativeOrganizer(session);
+    if (!organizer) {
       return NextResponse.json(
         { success: false, error: "Unauthorized: Organizer privileges required." },
         { status: 403 }

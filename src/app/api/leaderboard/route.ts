@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
+import { authOptions, getAuthoritativeOrganizer } from "@/lib/auth";
 import { getLeaderboardData } from "@/lib/scoring";
 
 const VALID_TIERS = ["FIRST_YEAR", "SENIOR"] as const;
@@ -63,7 +63,9 @@ export async function GET(request: NextRequest) {
 
     if (isAdminRequested) {
       const session = await getServerSession(authOptions);
-      isAdmin = session?.user?.role === "ORGANIZER";
+      isAdmin = session?.user?.role === "ORGANIZER"
+        ? Boolean(await getAuthoritativeOrganizer(session))
+        : false;
     }
 
     const data = await getLeaderboardData(tier, isAdmin);

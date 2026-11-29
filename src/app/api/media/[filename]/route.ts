@@ -5,7 +5,7 @@ import path from "path";
 import { Readable } from "stream";
 import { prisma } from "@/lib/prisma";
 import { getServerSession } from "next-auth";
-import { authOptions, getAuthoritativeUser } from "@/lib/auth";
+import { authOptions, getAuthoritativeUser, isOrganizerEmail } from "@/lib/auth";
 import { getEffectiveSystemConfig } from "@/lib/competition";
 import { getAssetFromS3 } from "@/lib/storage";
 import { getFastPuzzleCatalog } from "@/lib/hunt/catalog";
@@ -51,7 +51,7 @@ export async function GET(
       return new NextResponse("Unauthorized. User record not found.", { status: 401 });
     }
 
-    const isOrganizer = dbUser.role === "ORGANIZER";
+    const isOrganizer = dbUser.role === "ORGANIZER" && isOrganizerEmail(dbUser.email);
 
     // 2. Progression & competition gate for participants
     if (!isOrganizer) {
