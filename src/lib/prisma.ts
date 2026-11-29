@@ -2,7 +2,6 @@ import { PrismaClient } from "@prisma/client";
 
 const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined;
-  neonKeepAliveStarted?: boolean;
 };
 
 /**
@@ -39,25 +38,3 @@ export const prisma =
   });
 
 globalForPrisma.prisma = prisma;
-
-// Auto-start active background keep-alive to keep Neon compute & connection pools awake
-if (!globalForPrisma.neonKeepAliveStarted && typeof setInterval === "function") {
-  globalForPrisma.neonKeepAliveStarted = true;
-
-  const ping = async () => {
-    try {
-      await prisma.$queryRaw`SELECT 1`;
-    } catch {
-      // Background warm-up ping failure is non-fatal
-    }
-  };
-
-  // Immediate warm-up ping in background on cold boot
-  void ping();
-
-  // Ping every 3.5 minutes to prevent Neon's 5-minute compute auto-suspend window
-  const timer = setInterval(ping, 3.5 * 60 * 1000);
-  if (typeof timer.unref === "function") {
-    timer.unref();
-  }
-}

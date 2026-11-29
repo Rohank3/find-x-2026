@@ -18,13 +18,7 @@ export async function invalidateSystemConfigCache() {
 
 let activeKeepAliveTimer: NodeJS.Timeout | null = null;
 
-export async function syncNeonKeepAliveTimer(enabled: boolean) {
-  try {
-    await redis.set("system:neon_keep_alive_enabled", enabled ? "1" : "0");
-  } catch (err) {
-    console.warn("[Neon Keep-Alive] Failed to sync to Redis:", err);
-  }
-
+function setLocalKeepAliveTimer(enabled: boolean) {
   if (enabled && !activeKeepAliveTimer) {
     activeKeepAliveTimer = setInterval(async () => {
       try {
@@ -37,11 +31,24 @@ export async function syncNeonKeepAliveTimer(enabled: boolean) {
       } catch (err) {
         console.warn("[Redis Keep-Alive] Ping failed:", err);
       }
-    }, 4 * 60 * 1000);
+    }, 3.5 * 60 * 1000);
+    if (typeof activeKeepAliveTimer.unref === "function") {
+      activeKeepAliveTimer.unref();
+    }
   } else if (!enabled && activeKeepAliveTimer) {
     clearInterval(activeKeepAliveTimer);
     activeKeepAliveTimer = null;
   }
+}
+
+export async function syncNeonKeepAliveTimer(enabled: boolean) {
+  try {
+    await redis.set("system:neon_keep_alive_enabled", enabled ? "1" : "0");
+  } catch (err) {
+    console.warn("[Neon Keep-Alive] Failed to sync to Redis:", err);
+  }
+
+  setLocalKeepAliveTimer(enabled);
 }
 
 /**
@@ -74,6 +81,7 @@ export async function getEffectiveSystemConfig() {
       timestamp: Date.now(),
       data: config,
     };
+    setLocalKeepAliveTimer(Boolean(config.neonKeepAliveEnabled));
   }
 
   const now = new Date();
