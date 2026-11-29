@@ -51,8 +51,7 @@ SECURITY_AUDIT_LOG.md
 .agents/
 .freebuff/
 
-# internal test & verification suites
-scripts/
+# internal scratch & screenshot artifacts
 scratch/
 screenshot.js
 generate_foam_wake.py
