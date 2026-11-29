@@ -82,31 +82,52 @@ export async function createTeamAction(teamName: string): Promise<ActionResult> 
       return { success: false, error: "Roster modifications are closed. The competition has concluded." };
     }
 
-    // Create team, connect user, and purge join requests in an atomic batch.
-    // The database unique constraint on Team.name protects against collisions
-    // and is caught and translated to a friendly message below.
-    const [newTeam] = await prisma.$transaction([
-      prisma.team.create({
+    // Re-check membership inside a Serializable transaction and claim the user atomically
+    // so a concurrent acceptJoinRequestAction or double-submitted createTeamAction
+    // cannot overwrite an existing teamId or leave an empty ghost team.
+    const newTeam = await runSerializableTransaction(async (tx) => {
+      const txUser = await tx.user.findUnique({
+        where: { id: userId },
+        select: { teamId: true, batchTier: true },
+      });
+      if (!txUser) {
+        throw new Error(
+          "Your session has expired or user account was not found. Please sign out and sign in again."
+        );
+      }
+      if (txUser.teamId) {
+        throw new Error("You are already a member of a team.");
+      }
+
+      const created = await tx.team.create({
         data: {
           name: trimmedName,
-          batchTier: user.batchTier,
+          batchTier: txUser.batchTier,
           isFrozen: false,
-          members: {
-            connect: { id: userId },
-          },
         },
-      }),
-      prisma.joinRequest.deleteMany({
+      });
+
+      const assigned = await tx.user.updateMany({
+        where: { id: userId, teamId: null },
+        data: { teamId: created.id },
+      });
+      if (assigned.count !== 1) {
+        throw new Error("You are already a member of a team.");
+      }
+
+      await tx.joinRequest.deleteMany({
         where: { userId },
-      }),
-    ]);
+      });
+
+      return created;
+    });
 
     if (user.email) invalidateUserAuthCache(user.email);
     if (session.user.email && session.user.email !== user.email) {
       invalidateUserAuthCache(session.user.email);
     }
     invalidateUserJoinRequestsCache(userId);
-    await invalidateAvailableTeamsCache(user.batchTier);
+    await invalidateAvailableTeamsCache(newTeam.batchTier);
     await invalidateTeamDashboardCache(newTeam.id);
     invalidateLeaderboardCache();
     revalidatePath("/leaderboard");
