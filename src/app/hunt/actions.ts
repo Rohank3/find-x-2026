@@ -258,15 +258,14 @@ export async function submitPuzzleAnswerAction(
           throw new Error("ALREADY_SOLVED_BY_TEAM");
         }
 
-        let totalPenalty = 0;
-        if (systemConfig?.hintsEnabled) {
-          const unlockedHints = await tx.teamHintUnlock.findMany({
-            where: { teamId, hint: { puzzleId: puzzle.id } },
-            include: { hint: { select: { penaltyPoints: true } } },
-          });
-          totalPenalty = unlockedHints.reduce((sum, u) => sum + (u.hint?.penaltyPoints || 0), 0);
-        }
-        netPoints = Math.max(0, puzzle.basePoints - totalPenalty);
+        // Always account for any TeamHintUnlock penalties on this puzzle (allowing negative net points)
+        // so Submission.pointsAwarded matches computeLedger() even if hintsEnabled changes later.
+        const unlockedHints = await tx.teamHintUnlock.findMany({
+          where: { teamId, hint: { puzzleId: puzzle.id } },
+          include: { hint: { select: { penaltyPoints: true } } },
+        });
+        const totalPenalty = unlockedHints.reduce((sum, u) => sum + (u.hint?.penaltyPoints ?? 0), 0);
+        netPoints = puzzle.basePoints - totalPenalty;
 
         const cleanAttempt = stripDangerousChars(answerText).trim().slice(0, 500);
         await tx.submission.create({
@@ -416,7 +415,10 @@ export async function submitPuzzleAnswerAction(
       success: true,
       isCorrect: true,
       pointsAwarded: netPoints,
-      message: `Correct! You solved "${puzzle.title}" and earned ${netPoints} points!`,
+      message:
+        netPoints >= 0
+          ? `Correct! You solved "${puzzle.title}" and earned ${netPoints} points!`
+          : `Correct! You solved "${puzzle.title}" (net ${netPoints} points after hint penalties).`,
       nextPuzzleData,
     };
   } catch (err: unknown) {
