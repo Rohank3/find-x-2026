@@ -1,20 +1,4 @@
-import { EventEmitter } from "events";
 import { prisma } from "@/lib/prisma";
-
-// Singleton event emitter for announcements to survive Next.js dev reloads
-const globalForEvents = globalThis as unknown as {
-  announcementEvents?: EventEmitter;
-};
-
-export const announcementEvents =
-  globalForEvents.announcementEvents ?? new EventEmitter();
-
-// Allow multiple concurrent SSE client listeners without warning
-announcementEvents.setMaxListeners(1000);
-
-if (process.env.NODE_ENV !== "production") {
-  globalForEvents.announcementEvents = announcementEvents;
-}
 
 type ActiveAnnouncements = Awaited<ReturnType<typeof fetchActiveAnnouncementsFromDb>>;
 
@@ -28,13 +12,6 @@ const ANNOUNCEMENTS_MEM_TTL_MS = 60000;
 
 export function invalidateAnnouncementsCache() {
   announcementsMemCache = null;
-}
-
-export function notifyAnnouncementUpdate() {
-  invalidateAnnouncementsCache();
-  announcementEvents.emit("announcement_update", {
-    timestamp: Date.now(),
-  });
 }
 
 /**

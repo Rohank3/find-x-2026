@@ -18,7 +18,6 @@ const PROTECTED_PREFIXES = [
   "/api/admin",
   "/api/team",
   "/api/media",
-  "/api/announcements/stream",
 ];
 
 export async function proxy(request: NextRequest) {
@@ -100,7 +99,6 @@ export const config = {
     "/api/admin/:path*",
     "/api/team/:path*",
     "/api/media/:path*",
-    "/api/announcements/stream",
     "/api/timer/:path*",
   ],
 };

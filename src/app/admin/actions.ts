@@ -6,7 +6,7 @@ import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
 import { manualAdminUnlock } from "@/lib/lockout";
 import { revalidatePath } from "next/cache";
-import { notifyAnnouncementUpdate, purgeExpiredAnnouncements } from "@/lib/announcements";
+import { invalidateAnnouncementsCache, purgeExpiredAnnouncements } from "@/lib/announcements";
 import {
   stripDangerousChars,
   validateAssetUrl,
@@ -404,7 +404,7 @@ export async function updateBroadcastMessageAction(
 
     await invalidateSystemConfigCache();
 
-    notifyAnnouncementUpdate();
+    invalidateAnnouncementsCache();
     revalidatePath("/");
     revalidatePath("/admin");
     revalidatePath("/hunt");
@@ -488,8 +488,7 @@ export async function createAnnouncementAction(data: {
 
     await invalidateSystemConfigCache();
 
-    // Trigger instant fetch sequence across all connected clients
-    notifyAnnouncementUpdate();
+    invalidateAnnouncementsCache();
 
     revalidatePath("/");
     revalidatePath("/admin");
@@ -548,8 +547,7 @@ export async function deleteAnnouncementAction(
 
     await invalidateSystemConfigCache();
 
-    // Trigger instant fetch sequence across all connected clients
-    notifyAnnouncementUpdate();
+    invalidateAnnouncementsCache();
 
     revalidatePath("/");
     revalidatePath("/admin");
