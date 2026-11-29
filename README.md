@@ -5,54 +5,51 @@
 ---
 
 ## Overview
-**FIND X** is a high-stakes, competitive, multimedia cryptic hunt platform built with Next.js 16 (App Router, Server Actions, React 19), Prisma ORM, and Three.js. It features a progressive puzzle ladder, multimedia clue viewers (audio waveforms, forensic silhouette filters, PDF ciphers), anti-brute force Redis-backed lockouts, dual-tier leaderboards with timeline velocity graphs, and strict domain-driven team management.
+**FIND X** is a high-stakes, competitive, multimedia cryptic hunt platform built with Next.js 16 (App Router, Server Actions, React 19), Prisma ORM, and a custom WebGL GLSL ocean shader. It features a progressive puzzle ladder, progression-gated multimedia clue viewers (audio waveforms, forensic silhouette filters, PDF ciphers, video streaming), anti-brute-force Redis-backed lockouts, dual-tier leaderboards with score breakdown ledgers, and strict domain-driven team management.
 
 ---
 
 ## Key Invariants & Features
 
 1. **Authentication & Domain Whitelist**:
-   - Only IIITL college emails matching `^l(cs|it|ci|cb)20(23|24|25|26)(0\d{2}|\d{3})@iiitl\.ac\.in$` can authenticate.
-   - Extracts branch (`cs`, `it`, `ci`, `cb`), batch year (`2023`-`2026`), roll number, and automatically computes `isFirstYear = (batchYear === 2026)`.
-   - Organizers access via `ADMIN_EMAILS` whitelist.
-   - Dev Mock Auth mode available for instant testing without requiring external Google OAuth keys.
+   - Student B.Tech emails matching `^l(cs|it|ci|cb)20(23|24|25|26)(0\d{2}|\d{3})@iiitl\.ac\.in$` extract branch (`cs`, `it`, `ci`, `cb`), batch year (`2023`-`2026`), roll number, and classify into `FIRST_YEAR` (`2026`) or `SENIOR` (`2023-2025`).
+   - All other valid `@iiitl.ac.in` college accounts (`IIITL_ANY_EMAIL_REGEX`) are admitted under the `OTHER` batch tier.
+   - Organizers access via `ADMIN_EMAILS` whitelist (`getAuthoritativeOrganizer()` verifies both PostgreSQL role and whitelist membership).
+   - Dev Mock Auth mode (`ENABLE_DEV_AUTH="true"` in `development`) is available for local testing without Google OAuth keys.
 
 2. **Decentralized Team Formation & Zero Cross-Batch Mixing**:
    - Squad size: Min 1, Max 3 members.
-   - **Zero Cross-Batch Mixing**: Freshers (`2026`) can ONLY team up with freshers. Seniors (`2023-2025`) can ONLY team up with seniors.
-   - **Atomic Acceptance**: A user can broadcast join requests to multiple teams simultaneously. When any squad accepts them in a serializable transaction, all their other pending requests are atomically purged.
-   - **Voluntary Exit Only (NO Kick Option)**: No squad member can kick another. Members can voluntarily exit while the team score is 0. If a squad reaches 0 members, it automatically disbands.
-   - **Q1 Roster Freeze**: The moment a squad submits their first correct answer, the roster permanently locks. No joins or departures are permitted post-Q1.
+   - **Zero Cross-Batch Mixing**: `FIRST_YEAR` (`2026`), `SENIOR` (`2023-2025`), and `OTHER` accounts can ONLY form or join squads within their matching `BatchTier`.
+   - **Atomic Acceptance**: A user can broadcast up to 5 concurrent join requests. When any squad accepts them in a `Serializable` transaction (with conflict retry), all their other pending requests are atomically purged.
+   - **Voluntary Exit Only (NO Kick Option)**: No squad member can kick another. Members can voluntarily exit while the squad is unfrozen (`isFrozen === false`). If a squad reaches 0 members, it automatically disbands.
+   - **Competition Roster Freeze**: The moment a squad solves Question 1 or unlocks any hint, `Team.isFrozen` becomes `true` and pending join requests are purged—permanently locking the roster.
 
 3. **Anti-Brute Force Lockout State Machine**:
-   - Submissions are evaluated strictly server-side with normalized regex.
-   - 5 wrong attempts on a puzzle within 2 minutes triggers a 5-minute cooldown lockout with real-time HTTP 429 countdown telemetry.
+   - Submissions are evaluated strictly server-side with Unicode NFKD normalization (`normalizeAnswer()`).
+   - 5 wrong attempts on a puzzle within 2 minutes triggers a 5-minute cooldown lockout returned via Server Action countdown telemetry (`lockedOut: true`, `remainingSeconds`), plus a 1-second per-team submission throttle.
    - Organizers can manually unlock teams from the Admin console.
 
 4. **Timed Hints with Teammate Attribution**:
-   - Hints unlock after configured time delays and deduct custom points from the puzzle's base score.
+   - Hints unlock after configured time delays (anchored to hunt start or previous puzzle solve) and deduct custom penalty points in the team ledger.
    - 2-step confirmation modal warns of point deductions.
    - The platform attributes and broadcasts which squad member authorized the hint unlock.
-   - Puzzle net score is floored at 0 points.
 
-5. **Dual-Tier Leaderboard & Live Step-Line Chart**:
-   - 1st-Year Track (`2026`) vs Open/Senior Track (`2023-2025`) vs Combined Podium.
-   - Interactive Top 10 timeline graph tracking score progression chronologically.
-   - Leaderboard Freeze toggle: Organizers can freeze the public board during final hours to build suspense while squads still view their own live progress privately.
+5. **Dual-Tier Leaderboard & Score Breakdown**:
+   - 1st-Year Track (`2026`), Senior Track (`2023-2025`), and Combined `All Crews` podium (including `OTHER` crews), backed by Wanted Posters, paginated Fleet Ledger, and per-team score history breakdown modal.
+   - Leaderboard Freeze toggle: Organizers can freeze the public board during final hours while squads still view their own live progress privately.
 
-6. **Interactive 3D Decryption Prism**:
-   - Interactive Three.js polyhedral core responding to cursor physics and solve velocity.
+6. **Interactive WebGL Ocean Hero & Perspective Title**:
+   - Hardware-accelerated raw WebGL GLSL fragment shader ocean backdrop (`LiveOceanHero`) paired with a Framer Motion 3D cursor-tilting title (`ThreeDTitle`).
 
 ---
 
 ## Tech Stack (100% Free-Tier Architecture)
 - **Frontend & Framework**: Next.js 16 (App Router, Server Actions, React 19, TypeScript Strict Mode)
-- **Styling**: Tailwind CSS v4, Framer Motion, Canvas Confetti
-- **3D**: Three.js WebGL canvas
-- **Database & ORM**: PostgreSQL via Prisma 6 (free on Neon or Supabase; local fallback ready)
-- **Cache & Rate-Limiting**: Redis / Upstash (with built-in resilient in-memory fallback)
-- **Auth**: NextAuth.js (Google OAuth + Dev Mock provider)
-- **Charts**: Recharts (step-line timeline)
+- **Styling & Graphics**: Tailwind CSS v4, Framer Motion, Canvas Confetti, raw WebGL GLSL shaders
+- **Database & ORM**: PostgreSQL via Prisma 6 (Neon/Supabase or local Docker)
+- **Cache & Rate-Limiting**: Redis / Upstash via `ioredis` (with built-in resilient in-memory fallback)
+- **Auth**: NextAuth.js v4 (Google OAuth + Dev Mock provider)
+- **Media Storage**: Triple-fallback storage (`local` private directory, PostgreSQL `MediaFile`, or S3/R2) served behind progression-gated `/api/media/[filename]` HTTP Range streaming
 
 ---
 
