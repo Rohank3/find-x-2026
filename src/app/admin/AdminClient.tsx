@@ -2300,8 +2300,14 @@ export default function AdminClient({
                           </td>
                           <td className="py-3 px-3.5 text-right font-mono font-bold">
                             {s.isCorrect ? (
-                              <span className="text-emerald-400 font-black">
-                                +{s.pointsAwarded} ฿
+                              <span
+                                className={
+                                  s.pointsAwarded < 0
+                                    ? "text-rose-400 font-black"
+                                    : "text-emerald-400 font-black"
+                                }
+                              >
+                                {s.pointsAwarded >= 0 ? `+${s.pointsAwarded}` : s.pointsAwarded} ฿
                               </span>
                             ) : (
                               <span className="text-amber-200/30">—</span>
