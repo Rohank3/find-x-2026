@@ -29,6 +29,7 @@ interface HuntClientProps {
   hintsEnabled?: boolean;
   initialSelectedId?: string | null;
   startTime?: string | null;
+  scoreOffset?: number;
   onSubmitAnswer?: (puzzleId: string, answer: string) => Promise<SubmitResult>;
 }
 
@@ -72,6 +73,7 @@ export default function HuntClient({
   hintsEnabled = false,
   initialSelectedId = null,
   startTime,
+  scoreOffset = 0,
   onSubmitAnswer: customSubmitAnswer,
 }: HuntClientProps) {
   const router = useRouter();
@@ -114,14 +116,15 @@ export default function HuntClient({
     }
   }, [activePuzzleAssetUrl]);
 
-  // Calculate team score from solved puzzles minus hint penalties
+  // Match computeLedger(): +basePoints on solve and immediate -penaltyPoints on every unlocked hint
+  // (including unsolved puzzles and negative totals), plus any organizer adjustments / hidden unlocks.
   const bountyPoints = puzzles.reduce((acc, p) => {
-    if (!p.isSolved) return acc;
+    const solvePoints = p.isSolved ? p.basePoints : 0;
     const hintsPenalty = p.hints
       .filter((h) => h.isUnlocked)
       .reduce((sum, h) => sum + h.penaltyPoints, 0);
-    return acc + Math.max(0, p.basePoints - hintsPenalty);
-  }, 0);
+    return acc + solvePoints - hintsPenalty;
+  }, scoreOffset);
 
   // Map real database puzzles to landmark presentation format
   const landmarks: LandmarkData[] = puzzles.map((p, idx) => {

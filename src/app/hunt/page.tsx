@@ -45,7 +45,11 @@ export default async function HuntPage() {
             id: true,
             hintId: true,
             unlockedBy: { select: { name: true, email: true } },
+            hint: { select: { penaltyPoints: true } },
           },
+        },
+        scoreAdjustments: {
+          select: { amount: true },
         },
       },
     }),
@@ -191,6 +195,22 @@ export default async function HuntPage() {
     };
   });
 
+  // Compute score adjustments + any hint unlocks not exposed in sanitizedPuzzles
+  // (e.g. if hintsEnabled was disabled after unlocks) so Hunt HUD always matches computeLedger.
+  const scoreAdjustmentsTotal = teamData.scoreAdjustments.reduce(
+    (sum, adj) => sum + adj.amount,
+    0
+  );
+  const exposedHintIds = new Set(
+    sanitizedPuzzles.flatMap((p) => p.hints.map((h) => h.id))
+  );
+  const unexposedHintPenalties = teamUnlocks.reduce(
+    (sum, unlock) =>
+      exposedHintIds.has(unlock.hintId) ? sum : sum + (unlock.hint?.penaltyPoints ?? 0),
+    0
+  );
+  const scoreOffset = scoreAdjustmentsTotal - unexposedHintPenalties;
+
   return (
     <div className="max-w-7xl mx-auto px-2 sm:px-6 lg:px-8 py-2 sm:py-6 w-full flex-1 flex flex-col">
       <HuntClient
@@ -200,6 +220,7 @@ export default async function HuntPage() {
         competitionState={config?.competitionState || "LIVE"}
         supportFeatureEnabled={config?.supportFeatureEnabled ?? true}
         hintsEnabled={hintsEnabled}
+        scoreOffset={scoreOffset}
       />
     </div>
   );
