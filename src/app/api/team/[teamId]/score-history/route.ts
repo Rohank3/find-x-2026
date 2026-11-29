@@ -6,6 +6,7 @@ import { isValidEntityId } from '@/lib/utils';
 import { getEffectiveSystemConfig } from '@/lib/competition';
 import { formatStudentBranch } from '@/lib/email';
 import { invalidateLeaderboardCache } from '@/lib/scoring';
+import { computeLedger } from '@/lib/ledger';
  
 export const dynamic = 'force-dynamic';
 
@@ -116,6 +117,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ team
           ...(freezeFilter ? { createdAt: { lte: freezeFilter } } : {}),
         },
         select: {
+          id: true,
           pointsAwarded: true,
           createdAt: true,
           puzzle: { select: { title: true, orderIndex: true, basePoints: true } },
@@ -127,10 +129,12 @@ export async function GET(request: Request, { params }: { params: Promise<{ team
           ...(freezeFilter ? { unlockedAt: { lte: freezeFilter } } : {}),
         },
         select: {
+          id: true,
           unlockedAt: true,
           unlockedBy: { select: { name: true } },
           hint: {
             select: {
+              orderIndex: true,
               penaltyPoints: true,
               puzzle: { select: { title: true, orderIndex: true } },
             },
@@ -143,6 +147,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ team
           ...(freezeFilter ? { createdAt: { lte: freezeFilter } } : {}),
         },
         select: {
+          id: true,
           amount: true,
           reason: true,
           createdAt: true,
@@ -151,79 +156,52 @@ export async function GET(request: Request, { params }: { params: Promise<{ team
       }),
     ]);
 
-    let totalGained = 0;
-    let totalPenalties = 0;
-    let totalAdjustments = 0;
-
-    interface ScoreEvent {
-      type: 'SOLVE' | 'HINT_PENALTY' | 'BONUS' | 'PENALTY';
-      amount: number;
-      description: string;
-      timestamp: Date;
-    }
-
-    const events: ScoreEvent[] = [];
-
-    submissions.forEach(sub => {
-      const puzzleTitle = (isOrganizer || isTeammate)
-        ? sub.puzzle.title
-        : `Puzzle #${sub.puzzle.orderIndex}`;
-      const solvePoints = sub.puzzle?.basePoints ?? sub.pointsAwarded;
-      events.push({
-        type: 'SOLVE',
-        amount: solvePoints,
-        description: `Solved ${puzzleTitle}`,
-        timestamp: sub.createdAt
-      });
-      totalGained += solvePoints;
-    });
-
-    hintUnlocks.forEach(hu => {
-      const puzzleTitle = (isOrganizer || isTeammate)
-        ? hu.hint.puzzle.title
-        : `Puzzle #${hu.hint.puzzle.orderIndex}`;
-      const memberName = (isOrganizer || isTeammate)
-        ? (hu.unlockedBy?.name || 'Teammate')
-        : 'Teammate';
-      events.push({
-        type: 'HINT_PENALTY',
-        amount: -hu.hint.penaltyPoints,
-        description: `Hint used for ${puzzleTitle} (by ${memberName})`,
-        timestamp: hu.unlockedAt
-      });
-      totalPenalties += hu.hint.penaltyPoints;
-    });
-
-    adjustments.forEach(adj => {
-      const canSeeDetails = isOrganizer || isTeammate;
-      const creatorName = canSeeDetails
-        ? (adj.createdBy?.name || 'Organizer')
-        : 'Organizer';
-      const description = canSeeDetails
-        ? `${adj.reason} (by ${creatorName})`
-        : (adj.amount >= 0 ? 'Bonus Points Awarded' : 'Score Penalty Imposed');
-
-      events.push({
-        type: adj.amount >= 0 ? 'BONUS' : 'PENALTY',
-        amount: adj.amount,
-        description,
-        timestamp: adj.createdAt
-      });
-      totalAdjustments += adj.amount;
-    });
-
-    events.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
-
-    let currentScore = 0;
-    const pointHistory = events.map(event => {
-      currentScore += event.amount;
-      return {
-        ...event,
-        scoreAfter: currentScore
-      };
-    });
-
     const canSeePrivateDetails = isOrganizer || isTeammate;
+
+    const ledger = computeLedger(
+      {
+        submissions,
+        hintUnlocks,
+        scoreAdjustments: adjustments,
+      },
+      {
+        resolveHintAuthor: (actor) =>
+          canSeePrivateDetails ? actor?.name || 'Teammate' : 'Teammate',
+        formatSolveTitle: (puzzle) => {
+          if (!puzzle) return 'Solved Puzzle';
+          return canSeePrivateDetails
+            ? `Solved ${puzzle.title}`
+            : `Solved Puzzle #${puzzle.orderIndex}`;
+        },
+        formatHintTitle: (hint, authorName) => {
+          const puzzleTitle = !hint?.puzzle
+            ? 'Puzzle'
+            : canSeePrivateDetails
+              ? hint.puzzle.title
+              : `Puzzle #${hint.puzzle.orderIndex}`;
+          return `Hint used for ${puzzleTitle} (by ${authorName})`;
+        },
+        formatAdjustmentTitle: (adj, authorName) => {
+          if (!canSeePrivateDetails) {
+            return adj.amount >= 0 ? 'Bonus Points Awarded' : 'Score Penalty Imposed';
+          }
+          return `${adj.reason} (by ${authorName})`;
+        },
+      }
+    );
+
+    const pointHistory = ledger.pointHistory.map((event) => ({
+      type:
+        event.type === 'ORGANIZER_BONUS'
+          ? ('BONUS' as const)
+          : event.type === 'ORGANIZER_PENALTY'
+            ? ('PENALTY' as const)
+            : event.type,
+      amount: event.amount,
+      description: event.title,
+      timestamp: event.timestamp,
+      scoreAfter: event.scoreAfter,
+    }));
 
     const members = canSeePrivateDetails
       ? team.members.map((m) => ({
@@ -240,10 +218,10 @@ export async function GET(request: Request, { params }: { params: Promise<{ team
         teamId: isAnon ? 'anon-squad' : team.id,
         teamName,
         batchTier: team.batchTier,
-        totalScore: currentScore,
-        totalGained,
-        totalPenalties,
-        totalAdjustments,
+        totalScore: ledger.summary.score,
+        totalGained: ledger.summary.totalGained,
+        totalPenalties: ledger.summary.totalPenalties,
+        totalAdjustments: ledger.summary.totalAdjustments,
         members,
         isOrganizer,
         pointHistory,

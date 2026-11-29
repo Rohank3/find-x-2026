@@ -3,8 +3,7 @@
  *
  * Single source of truth for the chronological point history (solves,
  * hint penalties, organizer adjustments) and the derived score summary.
- * Used by `getLeaderboardData` (leaderboard + timeline) and the team
- * dashboard page — previously two ~150-line copies that could drift.
+ * Used by `getLeaderboardData`, the team dashboard, and `/api/team/[teamId]/score-history`.
  */
 
 export type LedgerEventType =
@@ -70,6 +69,15 @@ export interface ComputeLedgerOptions {
    * Preserved as an injection point so neither surface changes behavior.
    */
   resolveHintAuthor?: (actor: LedgerActor) => string;
+  formatSolveTitle?: (puzzle: { orderIndex: number; title: string } | null) => string;
+  formatHintTitle?: (
+    hint: { orderIndex: number; puzzle: { orderIndex: number; title: string } | null } | null,
+    authorName: string
+  ) => string;
+  formatAdjustmentTitle?: (
+    adj: { amount: number; reason: string },
+    authorName: string
+  ) => string;
 }
 
 export function computeLedger(
@@ -78,6 +86,18 @@ export function computeLedger(
 ): { pointHistory: LedgerEvent[]; summary: LedgerSummary } {
   const resolveHintAuthor =
     options.resolveHintAuthor ?? ((actor: LedgerActor) => actor?.name || "Teammate");
+  const formatSolveTitle =
+    options.formatSolveTitle ??
+    ((puzzle) => (puzzle ? `Solved #${puzzle.orderIndex}: ${puzzle.title}` : "Puzzle Solved"));
+  const formatHintTitle =
+    options.formatHintTitle ??
+    ((hint) => {
+      const puzzleRef = hint?.puzzle ? `#${hint.puzzle.orderIndex}: ${hint.puzzle.title}` : "Puzzle";
+      return `Hint #${hint?.orderIndex ?? 1} — ${puzzleRef}`;
+    });
+  const formatAdjustmentTitle =
+    options.formatAdjustmentTitle ??
+    ((adj) => (adj.amount >= 0 ? `Bonus (+${adj.amount})` : `Penalty (${adj.amount})`));
 
   type RawEvent = {
     id: string;
@@ -98,9 +118,7 @@ export function computeLedger(
       id: `solve-${sub.id}`,
       date: sub.createdAt,
       type: "SOLVE",
-      title: sub.puzzle
-        ? `Solved #${sub.puzzle.orderIndex}: ${sub.puzzle.title}`
-        : "Puzzle Solved",
+      title: formatSolveTitle(sub.puzzle),
       amount: solvePoints,
       reason: "Correct answer submitted",
     });
@@ -109,31 +127,30 @@ export function computeLedger(
   // 2. Hint Penalties (-penalty points)
   for (const unlock of team.hintUnlocks) {
     const penalty = unlock.hint?.penaltyPoints ?? 20;
-    const puzzleRef = unlock.hint?.puzzle
-      ? `#${unlock.hint.puzzle.orderIndex}: ${unlock.hint.puzzle.title}`
-      : "Puzzle";
+    const authorName = resolveHintAuthor(unlock.unlockedBy);
     rawEvents.push({
       id: `hint-${unlock.id}`,
       date: unlock.unlockedAt,
       type: "HINT_PENALTY",
-      title: `Hint #${unlock.hint?.orderIndex ?? 1} — ${puzzleRef}`,
+      title: formatHintTitle(unlock.hint, authorName),
       amount: -penalty,
       reason: "Hint unlocked",
-      authorName: resolveHintAuthor(unlock.unlockedBy),
+      authorName,
     });
   }
 
   // 3. Organizer Adjustments (+/- amount)
   for (const adj of team.scoreAdjustments) {
     const isBonus = adj.amount >= 0;
+    const authorName = adj.createdBy?.name || "Organizer";
     rawEvents.push({
       id: `adj-${adj.id}`,
       date: adj.createdAt,
       type: isBonus ? "ORGANIZER_BONUS" : "ORGANIZER_PENALTY",
-      title: isBonus ? `Bonus (+${adj.amount})` : `Penalty (${adj.amount})`,
+      title: formatAdjustmentTitle(adj, authorName),
       amount: adj.amount,
       reason: adj.reason,
-      authorName: adj.createdBy?.name || "Organizer",
+      authorName,
     });
   }
 
