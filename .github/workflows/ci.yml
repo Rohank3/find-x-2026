@@ -40,5 +40,8 @@ jobs:
       - name: TypeScript Compilation Check
         run: npx tsc --noEmit
 
+      - name: Unified Verification Suite
+        run: npm run verify
+
       - name: Production Build Verification
         run: npm run build
