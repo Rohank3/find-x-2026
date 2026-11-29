@@ -236,21 +236,11 @@ export async function submitPuzzleAnswerAction(
     // Clear wrong attempts in Redis for the team on this puzzle
     await clearAttemptsOnSuccess(teamId, puzzle.id);
 
-    // Calculate score: base points minus unlocked hints penalty (only if hints feature is enabled)
-    let totalPenalty = 0;
-    if (systemConfig?.hintsEnabled) {
-      const unlockedHints = await prisma.teamHintUnlock.findMany({
-        where: { teamId, hint: { puzzleId: puzzle.id } },
-        include: { hint: { select: { penaltyPoints: true } } },
-      });
-      totalPenalty = unlockedHints.reduce((sum, u) => sum + (u.hint?.penaltyPoints || 0), 0);
-    }
-    const netPoints = Math.max(0, puzzle.basePoints - totalPenalty);
-
     // Process solve transaction with Team row lock.
-    // Concurrency safety: a Team row lock + in-transaction duplicate check
-    // guarantee two teammates submitting the same correct answer concurrently
-    // can NEVER both insert a winning row.
+    // Concurrency safety: locking the Team row first guarantees both that
+    // two teammates submitting the right answer cannot both insert a winning row
+    // AND that hint penalty computation sees any concurrent hint unlock cleanly.
+    let netPoints = puzzle.basePoints;
     let solveSucceeded = false;
     let nextUnsolvedPuzzleId: string | null = null;
     try {
@@ -267,6 +257,16 @@ export async function submitPuzzleAnswerAction(
         if (concurrentWin) {
           throw new Error("ALREADY_SOLVED_BY_TEAM");
         }
+
+        let totalPenalty = 0;
+        if (systemConfig?.hintsEnabled) {
+          const unlockedHints = await tx.teamHintUnlock.findMany({
+            where: { teamId, hint: { puzzleId: puzzle.id } },
+            include: { hint: { select: { penaltyPoints: true } } },
+          });
+          totalPenalty = unlockedHints.reduce((sum, u) => sum + (u.hint?.penaltyPoints || 0), 0);
+        }
+        netPoints = Math.max(0, puzzle.basePoints - totalPenalty);
 
         const cleanAttempt = stripDangerousChars(answerText).trim().slice(0, 500);
         await tx.submission.create({
@@ -574,17 +574,73 @@ export async function unlockHintAction(hintId: string): Promise<{
       }
     }
 
-    // Create unlock record; a teammate unlocking the same hint concurrently
-    // hits the unique constraint — surface a friendly message, not a Prisma error.
+    // Create unlock record & freeze roster atomically under the Team row lock
+    // so a teammate solving the puzzle concurrently cannot race a hint unlock.
+    let unlockedByName = user.name || user.email?.split("@")[0] || "Teammate";
     try {
-      await prisma.teamHintUnlock.create({
-        data: {
-          teamId,
-          hintId: hint.id,
-          unlockedById: userId,
-        },
+      await prisma.$transaction(async (tx) => {
+        if (!isValidEntityId(teamId)) {
+          throw new Error("Invalid team identifier format");
+        }
+        await tx.$queryRaw`SELECT id FROM "Team" WHERE id = ${teamId} FOR UPDATE`;
+
+        const solvedInTx = await tx.submission.findFirst({
+          where: { teamId, puzzleId: hint.puzzleId, isCorrect: true },
+          select: { id: true },
+        });
+        if (solvedInTx) {
+          throw new Error("PUZZLE_ALREADY_SOLVED");
+        }
+
+        const existingInTx = await tx.teamHintUnlock.findUnique({
+          where: { teamId_hintId: { teamId, hintId: hint.id } },
+          include: { unlockedBy: { select: { name: true, email: true } } },
+        });
+        if (existingInTx) {
+          unlockedByName =
+            existingInTx.unlockedBy?.name ||
+            existingInTx.unlockedBy?.email?.split("@")[0] ||
+            "Teammate";
+          throw new Error("HINT_ALREADY_UNLOCKED");
+        }
+
+        await tx.teamHintUnlock.create({
+          data: {
+            teamId,
+            hintId: hint.id,
+            unlockedById: userId,
+          },
+        });
+
+        const teamRow = await tx.team.findUnique({
+          where: { id: teamId },
+          select: { isFrozen: true },
+        });
+        if (!teamRow?.isFrozen) {
+          await tx.team.update({
+            where: { id: teamId },
+            data: { isFrozen: true },
+          });
+          await tx.joinRequest.deleteMany({
+            where: { teamId },
+          });
+        }
       });
     } catch (unlockErr) {
+      if (unlockErr instanceof Error && unlockErr.message === "PUZZLE_ALREADY_SOLVED") {
+        return {
+          success: false,
+          error: "This puzzle is already solved by your team! Hints can no longer be unlocked.",
+        };
+      }
+      if (unlockErr instanceof Error && unlockErr.message === "HINT_ALREADY_UNLOCKED") {
+        return {
+          success: true,
+          hintContent: hint.content,
+          penalty: hint.penaltyPoints,
+          unlockedByName,
+        };
+      }
       if (
         typeof unlockErr === "object" &&
         unlockErr !== null &&
@@ -605,18 +661,6 @@ export async function unlockHintAction(hintId: string): Promise<{
       throw unlockErr;
     }
 
-    // Unlocking a hint initiates live competition activity: permanently lock roster!
-    if (!user.team.isFrozen) {
-      await prisma.team.update({
-        where: { id: teamId },
-        data: { isFrozen: true },
-      });
-      // Purge any pending join requests since the roster is now sealed
-      await prisma.joinRequest.deleteMany({
-        where: { teamId },
-      });
-    }
-
     invalidateLeaderboardCache();
     await invalidateTeamDashboardCache(teamId);
     revalidatePath("/hunt");
@@ -627,7 +671,7 @@ export async function unlockHintAction(hintId: string): Promise<{
       success: true,
       hintContent: hint.content,
       penalty: hint.penaltyPoints,
-      unlockedByName: user.name || user.email?.split("@")[0] || "Teammate",
+      unlockedByName,
     };
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Failed to unlock hint.";

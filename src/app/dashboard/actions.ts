@@ -3,6 +3,7 @@
 import { getServerSession } from "next-auth";
 import { authOptions, invalidateUserAuthCache, getAuthoritativeUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import type { Prisma } from "@prisma/client";
 import { sanitizeTeamName, isValidEntityId } from "@/lib/utils";
 import { revalidatePath } from "next/cache";
 import { getEffectiveSystemConfig } from "@/lib/competition";
@@ -19,6 +20,35 @@ export type ActionResult<T = unknown> = {
   data?: T;
   error?: string;
 };
+
+/**
+ * Retries Prisma Serializable transactions on transient serialization
+ * conflicts (P2034 / SQLSTATE 40001) so concurrent roster operations recover
+ * cleanly instead of surfacing raw database retry errors.
+ */
+async function runSerializableTransaction<T>(
+  fn: (tx: Prisma.TransactionClient) => Promise<T>,
+  maxAttempts = 3
+): Promise<T> {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await prisma.$transaction(fn, { isolationLevel: "Serializable" });
+    } catch (err: unknown) {
+      const code =
+        typeof err === "object" && err !== null && "code" in err
+          ? (err as { code?: string }).code
+          : undefined;
+      const isSerializationConflict =
+        code === "P2034" ||
+        (err instanceof Error && err.message.includes("40001"));
+      if (!isSerializationConflict || attempt === maxAttempts) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25 + Math.random() * 50));
+    }
+  }
+  throw new Error("Transaction retry limit exceeded.");
+}
 
 /**
  * Creates a new team.
@@ -215,55 +245,49 @@ export async function acceptJoinRequestAction(requestId: string): Promise<Action
 
     let candidateEmail: string | undefined;
 
-    await prisma.$transaction(
-      async (tx) => {
-        // 1. Fetch and lock team
-        const team = await tx.team.findUnique({
-          where: { id: teamId },
-          include: { members: true },
-        });
-        if (!team) throw new Error("Team not found.");
-        if (team.isFrozen) throw new Error("Team is permanently frozen (solved Q1).");
-        if (team.members.length >= 3) throw new Error("Team is already at maximum capacity (3 members).");
+    await runSerializableTransaction(async (tx) => {
+      // 1. Fetch and lock team
+      const team = await tx.team.findUnique({
+        where: { id: teamId },
+        include: { members: true },
+      });
+      if (!team) throw new Error("Team not found.");
+      if (team.isFrozen) throw new Error("Team is permanently frozen (solved Q1).");
+      if (team.members.length >= 3) throw new Error("Team is already at maximum capacity (3 members).");
 
-        // 2. Fetch request
-        const request = await tx.joinRequest.findUnique({
-          where: { id: requestId },
-          include: { user: true },
-        });
-        if (!request || request.teamId !== teamId) {
-          throw new Error("Join request no longer exists or belongs to another team.");
-        }
-
-        const candidate = request.user;
-        candidateEmail = candidate.email;
-        if (candidate.teamId) {
-          // Candidate already joined another team in the meantime
-          await tx.joinRequest.delete({ where: { id: requestId } });
-          throw new Error(`${candidate.name || "Candidate"} has already joined another team.`);
-        }
-
-        // Strict batch tier check
-        if (candidate.batchTier !== team.batchTier) {
-          throw new Error("Cross-batch mixing is prohibited.");
-        }
-
-        // 3. Assign candidate to team
-        await tx.user.update({
-          where: { id: candidate.id },
-          data: { teamId: team.id },
-        });
-
-        // 4. Atomically purge ALL pending requests sent by this candidate to ANY team
-        await tx.joinRequest.deleteMany({
-          where: { userId: candidate.id },
-        });
-      },
-      {
-        // Serializable isolation ensures race-free concurrent approvals
-        isolationLevel: "Serializable",
+      // 2. Fetch request
+      const request = await tx.joinRequest.findUnique({
+        where: { id: requestId },
+        include: { user: true },
+      });
+      if (!request || request.teamId !== teamId) {
+        throw new Error("Join request no longer exists or belongs to another team.");
       }
-    );
+
+      const candidate = request.user;
+      candidateEmail = candidate.email;
+      if (candidate.teamId) {
+        // Candidate already joined another team in the meantime
+        await tx.joinRequest.delete({ where: { id: requestId } });
+        throw new Error(`${candidate.name || "Candidate"} has already joined another team.`);
+      }
+
+      // Strict batch tier check
+      if (candidate.batchTier !== team.batchTier) {
+        throw new Error("Cross-batch mixing is prohibited.");
+      }
+
+      // 3. Assign candidate to team
+      await tx.user.update({
+        where: { id: candidate.id },
+        data: { teamId: team.id },
+      });
+
+      // 4. Atomically purge ALL pending requests sent by this candidate to ANY team
+      await tx.joinRequest.deleteMany({
+        where: { userId: candidate.id },
+      });
+    });
 
     if (candidateEmail) invalidateUserAuthCache(candidateEmail);
     if (approver.email) invalidateUserAuthCache(approver.email);
@@ -375,51 +399,45 @@ export async function voluntaryLeaveTeamAction(): Promise<ActionResult> {
     // a teammate solving Q1 concurrently could freeze the roster while this
     // member detached — violating the "roster permanently locks post-Q1"
     // invariant (same race class as acceptJoinRequestAction below).
-    await prisma.$transaction(
-      async (tx) => {
-        const user = await tx.user.findUnique({
-          where: { id: userId },
-          select: { email: true, teamId: true, team: { select: { isFrozen: true, batchTier: true } } },
-        });
+    await runSerializableTransaction(async (tx) => {
+      const user = await tx.user.findUnique({
+        where: { id: userId },
+        select: { email: true, teamId: true, team: { select: { isFrozen: true, batchTier: true } } },
+      });
 
-        if (!user || !user.teamId || !user.team) {
-          throw new Error("You are not currently in any team.");
-        }
-
-        // Invariant: Cannot leave once team has solved Q1
-        if (user.team.isFrozen) {
-          throw new Error(
-            "Roster is permanently frozen! You cannot leave after Question 1 has been solved."
-          );
-        }
-
-        leavingTeamId = user.teamId;
-        leavingBatchTier = user.team.batchTier;
-        leavingUserEmail = user.email;
-
-        // Detach user from team
-        await tx.user.update({
-          where: { id: userId },
-          data: { teamId: null },
-        });
-
-        // If no members remain, disband team
-        const remainingCount = await tx.user.count({
-          where: { teamId: user.teamId },
-        });
-
-        if (remainingCount === 0) {
-          await tx.team.delete({
-            where: { id: user.teamId },
-          });
-          wasDisbanded = true;
-        }
-
-      },
-      {
-        isolationLevel: "Serializable",
+      if (!user || !user.teamId || !user.team) {
+        throw new Error("You are not currently in any team.");
       }
-    );
+
+      // Invariant: Cannot leave once team has solved Q1
+      if (user.team.isFrozen) {
+        throw new Error(
+          "Roster is permanently frozen! You cannot leave after Question 1 has been solved."
+        );
+      }
+
+      leavingTeamId = user.teamId;
+      leavingBatchTier = user.team.batchTier;
+      leavingUserEmail = user.email;
+
+      // Detach user from team
+      await tx.user.update({
+        where: { id: userId },
+        data: { teamId: null },
+      });
+
+      // If no members remain, disband team
+      const remainingCount = await tx.user.count({
+        where: { teamId: user.teamId },
+      });
+
+      if (remainingCount === 0) {
+        await tx.team.delete({
+          where: { id: user.teamId },
+        });
+        wasDisbanded = true;
+      }
+    });
 
     if (leavingUserEmail) invalidateUserAuthCache(leavingUserEmail);
     if (session.user.email && session.user.email !== leavingUserEmail) {
